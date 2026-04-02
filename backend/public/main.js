@@ -93,10 +93,14 @@ async function movePiece(start, end) {
             selectedPiece.classList.remove("selected");
             selectedPiece = null;
         }
+        const illegalMoveMessage = document.getElementById("illegalMoveMessage");
+        illegalMoveMessage.classList.remove("hidden");
+        setTimeout(() => {
+            illegalMoveMessage.classList.add("hidden");
+        }, 2000); // Hide after 2 seconds
         startPosition = null;
         return;
     }
-
 
     // Temporary UI update for responsiveness
     const pieceElement = selectedPiece.querySelector(".piece");

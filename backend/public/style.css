@@ -21,10 +21,11 @@ body {
 }
 
 #status {
-    font-size: 20px;
+    font-size: 24px;
     color: red;
     height: 24px;
     margin-bottom: 10px;
+    font-weight: bold;
 }
 
 #ai-thinking {
@@ -95,6 +96,12 @@ body {
 #resetButton:active {
     transform: translateY(1px);
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+#illegalMoveMessage {
+    color: red;
+    font-weight: bold;
+    margin-top: 5px;
 }
 
 .hidden {

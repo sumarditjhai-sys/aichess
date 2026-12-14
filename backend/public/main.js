@@ -8,18 +8,17 @@ const modalMessage = document.getElementById("modal-message");
 const playAgainButton = document.getElementById("playAgainButton");
 
 resetButton.addEventListener("click", resetGame);
-playAgainButton.addEventListener("click", () => {
-    resetGame();
-    modal.classList.add("hidden");
-});
-
+playAgainButton.addEventListener("click", resetGame);
 
 let selectedPiece = null;
 let startPosition = null;
-let currentFen = null;
+let currentGame = null;
+let sessionId = null;
+let busy = false;
 
 function createBoard(fen) {
-    currentFen = fen;
+    selectedPiece = null;
+    startPosition = null;
     board.innerHTML = "";
     const rows = fen.split(" ")[0].split("/");
     for (let i = 0; i < 8; i++) {
@@ -74,72 +73,57 @@ function createPiece(piece) {
 }
 
 
+async function gameRequest(endpoint, method = "GET", body) {
+    const headers = {};
+    if (sessionId) headers["X-Game-Id"] = sessionId;
+    const options = { method, headers };
+    if (body) {
+        headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(body);
+    }
+    const response = await fetch(`/api/${endpoint}`, options);
+    if (!response.ok) {
+        const details = await response.json().catch(() => ({}));
+        const error = new Error(details.error || `Game request failed (HTTP ${response.status}).`);
+        error.status = response.status;
+        throw error;
+    }
+    return response.json();
+}
+
+function setBusy(value) {
+    busy = value;
+    resetButton.disabled = busy || !currentGame;
+    playAgainButton.disabled = busy;
+}
+
 async function movePiece(start, end) {
     const move = `${getSquare(start.row, start.col)}${getSquare(end.row, end.col)}`;
-
-    const validationResponse = await fetch("/api/validate", {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ fen: currentFen, move }),
-    });
-
-    const { valid } = await validationResponse.json();
-
-    if (!valid) {
-        createBoard(currentFen); // Revert to the current state
-        if (selectedPiece) {
-            selectedPiece.classList.remove("selected");
-            selectedPiece = null;
-        }
-        startPosition = null;
-        return;
-    }
-
-
-    // Temporary UI update for responsiveness
-    const pieceElement = selectedPiece.querySelector(".piece");
-    const targetCell = board.querySelector(`[data-row='${end.row}'][data-col='${end.col}']`);
-    if (targetCell.firstChild) {
-        targetCell.removeChild(targetCell.firstChild);
-    }
-    targetCell.appendChild(pieceElement);
-    if (selectedPiece) {
-        selectedPiece.classList.remove("selected");
-        selectedPiece = null;
-    }
-    startPosition = null;
-    aiThinkingDisplay.classList.remove("hidden");
-    turnDisplay.textContent = "Turn: Black";
-
-
+    setBusy(true);
     try {
-        const response = await fetch("/api/movePiece", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ move }),
-        });
+        const { valid } = await gameRequest("validate", "POST", { move });
+        if (!valid) throw new Error("Illegal move.");
 
-        if (!response.ok) {
-            // Revert the temporary move if the server rejects it
-            resetGame();
-            throw new Error("Invalid move");
-        }
+        const target = board.querySelector(`[data-row='${end.row}'][data-col='${end.col}']`);
+        target.replaceChildren(selectedPiece.querySelector(".piece"));
+        selectedPiece.classList.remove("selected");
+        aiThinkingDisplay.classList.remove("hidden");
+        turnDisplay.textContent = "Turn: Black";
 
-        const data = await response.json();
-        updateBoard(data);
-        checkStatus();
-
-
+        updateBoard(await gameRequest("movePiece", "POST", { move, revision: currentGame.revision }));
     } catch (error) {
-        console.error("Error making move:", error);
-        resetGame();
+        // A lost response can still mean the turn was saved. Reload that position.
+        let savedGame = currentGame;
+        try {
+            savedGame = await gameRequest("status");
+        } catch (reloadError) {
+            console.error("Error reloading game:", reloadError);
+        }
+        updateBoard(savedGame);
+        statusDisplay.textContent = error.message;
     } finally {
         aiThinkingDisplay.classList.add("hidden");
-        turnDisplay.textContent = "Turn: White";
+        setBusy(false);
     }
 }
 
@@ -151,49 +135,56 @@ function getSquare(row, col) {
 
 
 function updateBoard(data) {
+    currentGame = data;
     createBoard(data.fen);
-    //turnDisplay.textContent = "Turn: " + (data.turn === "w" ? "White" : "Black");
+    turnDisplay.textContent = data.turn === "w" ? "Turn: White" : "Turn: Black";
+    statusDisplay.textContent = data.inCheck ? "Check!" : "";
+    if (data.isCheckmate) {
+        modalMessage.textContent = data.turn === "b" ? "You Win!" : "Checkmate. You Lose!";
+    } else if (data.isDraw) {
+        modalMessage.textContent = "Game Draw!";
+    }
+    modal.classList.toggle("hidden", !data.gameOver);
 }
 
-async function checkStatus() {
+async function loadGame() {
+    setBusy(true);
     try {
-        const response = await fetch("/api/status");
-        const status = await response.json();
-
-        statusDisplay.textContent = "";
-        if (status.inCheck) {
-            statusDisplay.textContent = "Check!";
+        sessionId = history.state?.aichessGameId;
+        if (sessionId) {
+            try {
+                updateBoard(await gameRequest("status"));
+                return;
+            } catch (error) {
+                if (error.status !== 404) throw error;
+            }
         }
-
-        if (status.isCheckmate) {
-            modalMessage.textContent = status.turn === "b" ? "You Win!" : "Checkmate. You Lose!";
-            modal.classList.remove("hidden");
-        } else if (status.isDraw) {
-            modalMessage.textContent = "Game Draw!";
-            modal.classList.remove("hidden");
-        }
+        const game = await gameRequest("sessions", "POST");
+        sessionId = game.sessionId;
+        history.replaceState({ ...history.state, aichessGameId: sessionId }, "");
+        updateBoard(game);
     } catch (error) {
-        console.error("Error checking status:", error);
+        statusDisplay.textContent = error.message;
+    } finally {
+        setBusy(false);
     }
 }
 
-
 async function resetGame() {
+    if (busy || !currentGame) return;
+    setBusy(true);
     try {
-        const response = await fetch("/api/reset");
-        const data = await response.json();
-        updateBoard(data);
-        statusDisplay.textContent = "";
-        aiThinkingDisplay.classList.add("hidden");
-        turnDisplay.textContent = "Turn: White";
-        modal.classList.add("hidden");
+        updateBoard(await gameRequest("reset", "POST"));
     } catch (error) {
-        console.error("Error resetting game:", error);
+        statusDisplay.textContent = error.message;
+    } finally {
+        setBusy(false);
     }
 }
 
 
 board.addEventListener("click", (event) => {
+    if (busy || !currentGame || currentGame.gameOver) return;
     let target = event.target;
     if (target.classList.contains("piece")) {
         const pieceColor = target.dataset.piece.charAt(0);
@@ -227,4 +218,4 @@ board.addEventListener("click", (event) => {
     }
 });
 
-resetGame();
+loadGame();
